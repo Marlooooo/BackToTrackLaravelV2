@@ -32,6 +32,7 @@ class BarangayReportController extends Controller
         'Training Started',
         'Completed',
         'Dropped',
+        'Withdrawn',
     ];
 
     private const REFERRAL_STAGES = [
@@ -40,6 +41,7 @@ class BarangayReportController extends Controller
         'Training Started',
         'Completed',
         'Dropped',
+        'Withdrawn',
     ];
 
     private const AGE_GROUPS = [
@@ -240,6 +242,7 @@ class BarangayReportController extends Controller
                 'ongoing'          => $referrals->where('status', 'Training Started')->count(),
                 'completed'        => $referrals->where('status', 'Completed')->count(),
                 'dropped'          => $referrals->where('status', 'Dropped')->count(),
+                'withdrawn'        => $referrals->where('status', 'Withdrawn')->count(),
                 'at_risk'          => $atRisk->count(),
             ],
             'gender'          => $gender,

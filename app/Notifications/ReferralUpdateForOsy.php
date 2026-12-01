@@ -14,6 +14,7 @@ class ReferralUpdateForOsy extends Notification
    private const EMAIL_STATUSES = [
       'Referred',
       'Withdrawn',
+      'Enrollment withdrawn',
       'Accepted by Maxima',
       'Rejected',
       'Training Started',
@@ -98,6 +99,12 @@ class ReferralUpdateForOsy extends Notification
          'Withdrawn' => [
             'Referral withdrawn',
             "Your pending referral to {$program} was withdrawn by {$referrer}.",
+            'warning',
+            'referral',
+         ],
+         'Enrollment withdrawn' => [
+            'Referral withdrawn by Maxima',
+            "Maxima withdrew your accepted referral to {$program} before the training started.{$reason}",
             'warning',
             'referral',
          ],

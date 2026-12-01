@@ -29,6 +29,7 @@
          'Training Started',
          'Completed',
          'Dropped',
+         'Withdrawn',
       ];
 
       // same thresholds as MaximaProgressController, so "needs follow-up" matches the monitoring page
@@ -198,6 +199,7 @@
                   'ongoing'            => (int) ($statusCounts['Training Started'] ?? 0),
                   'completed'          => (int) ($statusCounts['Completed'] ?? 0),
                   'dropped'            => (int) ($statusCounts['Dropped'] ?? 0),
+                  'withdrawn'          => (int) ($statusCounts['Withdrawn'] ?? 0),
                   'needs_follow_up'    => $enrollees->filter(fn ($row) => count($row['reasons']) > 0)->count(),
                ],
                'referral_stages' => $referralStages,

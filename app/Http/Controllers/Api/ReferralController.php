@@ -152,6 +152,14 @@
                'training_program_id.exists' => 'That training program is not available.',
          ]);
 
+         $program = TrainingProgram::findOrFail($data['training_program_id']);
+
+         abort_if(
+            $program->validity_status === 'expired',
+            422,
+            "The TESDA registration of {$program->name} has expired, so it cannot take new referrals right now."
+         );
+
          // Create the referral and its first log entry together, or neither.
          $referral = DB::transaction(function () use ($data, $request) {
                // Lock the OSY row so two officials cannot refer the same OSY

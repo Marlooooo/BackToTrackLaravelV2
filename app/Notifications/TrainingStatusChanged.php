@@ -50,6 +50,10 @@
                   'OSY dropped from training',
                   "{$name} was dropped from the {$program} training.{$reason}",
             ],
+
+            'Withdrawn' => [
+                  'OSY withdrawn',
+                  "{$name}'s accepted referral to {$program} was withdrawn by Maxima before the training started.{$reason}",            ],
             default => [
                   'Referral update',
                   "{$name}'s referral status is now {$this->status}.",

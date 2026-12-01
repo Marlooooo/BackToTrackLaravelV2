@@ -22,9 +22,9 @@ class NotificationSeeder extends Seeder
 
    public function run(): void
    {
-      $maxima = User::where('role', 'maxima_tesda_school')->first();
+      $maximas = User::where('role', 'maxima_tesda_school')->orderBy('id')->get();
 
-      if (!$maxima) {
+      if ($maximas->isEmpty()) {
          $this->command->error('MAXIMA user missing. Run UserSeeder first.');
          return;
       }
@@ -42,7 +42,7 @@ class NotificationSeeder extends Seeder
          return;
       }
 
-      DB::transaction(function () use ($referrals, $maxima) {
+      DB::transaction(function () use ($referrals, $maximas) {
          $reasonCount = 0;
 
          foreach ($referrals as $referral) {
@@ -51,8 +51,10 @@ class NotificationSeeder extends Seeder
                ->where('referral_id', $referral->id)
                ->pluck('created_at', 'status');
 
-            // maxima: new referral
-            $this->put($maxima, new NewReferral($referral), Carbon::parse($referral->created_at), "new_referral:{$referral->id}");
+            // maxima: new referral (all Maxima accounts)
+            foreach ($maximas as $maxima) {
+               $this->put($maxima, new NewReferral($referral), Carbon::parse($referral->created_at), "new_referral:{$referral->id}");
+            }
 
             if (!$sk) {
                continue;

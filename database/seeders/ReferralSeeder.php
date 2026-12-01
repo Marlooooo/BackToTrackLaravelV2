@@ -18,32 +18,32 @@ class ReferralSeeder extends Seeder
 
    // key => [program name, trainer]
    private const PROGRAMS = [
-      'smaw'       => ['Shielded Metal Arc Welding (SMAW) NC II', 'Mr. Dennis Ocampo'],
-      'bread'      => ['Bread and Pastry Production NC II', 'Ms. Elena Robles'],
-      'css'        => ['Computer Systems Servicing NC II', 'Mr. Allan Mercado'],
-      'electrical' => ['Electrical Installation and Maintenance NC II', 'Mr. Ramil Cortez'],
-      'housekeep'  => ['Housekeeping NC II', 'Ms. Nora Dizon'],
-      'cookery'    => ['Cookery NC II', 'Chef Marco Libunao'],
-      'motorcycle' => ['Motorcycle and Small Engine Servicing NC II', 'Mr. Jun Pangilinan'],
-      'carpentry'  => ['Carpentry NC II', 'Mr. Teodoro Sison'],
-      'barista'    => ['Barista NC II', 'Ms. Kath Manansala'],
-      'hair'       => ['Hairdressing NC II', 'Ms. Joy Banzon'],
-      'dress'      => ['Dressmaking NC II', 'Ms. Luz Quiambao'],
-      'caregiving' => ['Caregiving NC II', 'Ms. Ana Villaruz'],
+      'plumbing'    => ['Plumbing NC II', 'Mr. Dennis Ocampo'],
+      'bread'       => ['Bread and Pastry Production NC II', 'Ms. Elena Robles'],
+      'css'         => ['Computer Systems Servicing NC II', 'Mr. Allan Mercado'],
+      'electrical'  => ['Electrical Installation and Maintenance NC II', 'Mr. Ramil Cortez'],
+      'housekeep'   => ['Housekeeping NC II', 'Ms. Nora Dizon'],
+      'cookery'     => ['Cookery NC II', 'Chef Marco Libunao'],
+      'electronics' => ['Electronics Products Assembly & Services NC II', 'Mr. Jun Pangilinan'],
+      'tile'        => ['Tile Setting NC II', 'Mr. Teodoro Sison'],
+      'barista'     => ['Barista NC II', 'Ms. Kath Manansala'],
+      'hair'        => ['Hairdressing NC II', 'Ms. Joy Banzon'],
+      'nail'        => ['Beauty Care (Nail Care) Services NC II', 'Ms. Luz Quiambao'],
+      'hilot'       => ['Hilot (Wellness Massage) NC II', 'Ms. Ana Villaruz'],
    ];
 
    public function run(): void
    {
-      $sk = User::where('role', 'sk_officials')->first();
-      $maxima = User::where('role', 'maxima_tesda_school')->first();
+      $sks = User::where('role', 'sk_officials')->orderBy('id')->get();
+      $maximas = User::where('role', 'maxima_tesda_school')->orderBy('id')->get();
 
-      if (!$sk || !$maxima) {
+      if ($sks->isEmpty() || $maximas->isEmpty()) {
          $this->command->error('SK or MAXIMA user missing. Run UserSeeder first.');
          return;
       }
 
-      DB::transaction(function () use ($sk, $maxima) {
-         foreach ($this->rows() as $r) {
+      DB::transaction(function () use ($sks, $maximas) {
+         foreach ($this->rows() as $i => $r) {
             $user = User::where('email', sprintf('osy%d@backtotrack.test', $r['osy']))->first();
             $profile = $user ? OsyProfile::where('user_id', $user->id)->first() : null;
 
@@ -54,6 +54,9 @@ class ReferralSeeder extends Seeder
                $this->command->warn("Skipped osy{$r['osy']} ({$r['program']}): profile or program not found.");
                continue;
             }
+
+            $sk = $sks->firstWhere('id', $profile->registered_by) ?? $sks->first();
+            $maxima = $maximas[$i % $maximas->count()];
 
             $this->seedReferral($r, $profile, $program, $trainer, $sk, $maxima);
          }
@@ -168,32 +171,39 @@ class ReferralSeeder extends Seeder
          ['osy' => 7, 'program' => 'barista', 'status' => 'Referred', 'referred' => '2026-11-18'],
          ['osy' => 12, 'program' => 'cookery', 'status' => 'Referred', 'referred' => '2026-11-18'],
          ['osy' => 23, 'program' => 'electrical', 'status' => 'Referred', 'referred' => '2026-11-19'],
+         ['osy' => 9, 'program' => 'hair', 'status' => 'Referred', 'referred' => '2026-11-19'],
+         ['osy' => 14, 'program' => 'css', 'status' => 'Referred', 'referred' => '2026-11-19'],
 
          // accepted, not started
-         ['osy' => 4, 'program' => 'dress', 'status' => 'Accepted by Maxima', 'referred' => '2026-11-10', 'start' => '2026-11-30'],
+         ['osy' => 4, 'program' => 'nail', 'status' => 'Accepted by Maxima', 'referred' => '2026-11-10', 'start' => '2026-11-30'],
          ['osy' => 8, 'program' => 'hair', 'status' => 'Accepted by Maxima', 'referred' => '2026-11-11', 'start' => '2026-11-30'],
-         ['osy' => 21, 'program' => 'motorcycle', 'status' => 'Accepted by Maxima', 'referred' => '2026-11-12', 'start' => '2026-11-30'],
+         ['osy' => 21, 'program' => 'electronics', 'status' => 'Accepted by Maxima', 'referred' => '2026-11-12', 'start' => '2026-11-30'],
+         ['osy' => 13, 'program' => 'tile', 'status' => 'Accepted by Maxima', 'referred' => '2026-11-13', 'start' => '2026-11-30'],
+         ['osy' => 18, 'program' => 'hilot', 'status' => 'Accepted by Maxima', 'referred' => '2026-11-13', 'start' => '2026-11-30'],
 
          // training started
-         ['osy' => 1, 'program' => 'smaw', 'status' => 'Training Started', 'referred' => '2026-10-05', 'start' => '2026-10-19', 'pattern' => 'good'],
-         ['osy' => 3, 'program' => 'motorcycle', 'status' => 'Training Started', 'referred' => '2026-10-05', 'start' => '2026-10-19', 'pattern' => 'low'],
+         ['osy' => 1, 'program' => 'plumbing', 'status' => 'Training Started', 'referred' => '2026-10-05', 'start' => '2026-10-19', 'pattern' => 'good'],
+         ['osy' => 3, 'program' => 'electronics', 'status' => 'Training Started', 'referred' => '2026-10-05', 'start' => '2026-10-19', 'pattern' => 'low'],
          ['osy' => 5, 'program' => 'electrical', 'status' => 'Training Started', 'referred' => '2026-10-05', 'start' => '2026-10-19', 'pattern' => 'good'],
-         ['osy' => 6, 'program' => 'carpentry', 'status' => 'Training Started', 'referred' => '2026-10-05', 'start' => '2026-10-19', 'pattern' => 'low'],
+         ['osy' => 6, 'program' => 'tile', 'status' => 'Training Started', 'referred' => '2026-10-05', 'start' => '2026-10-19', 'pattern' => 'low'],
          ['osy' => 10, 'program' => 'cookery', 'status' => 'Training Started', 'referred' => '2026-10-05', 'start' => '2026-10-19', 'pattern' => 'mid'],
          ['osy' => 11, 'program' => 'css', 'status' => 'Training Started', 'referred' => '2026-10-05', 'start' => '2026-10-19', 'pattern' => 'mid'],
          ['osy' => 24, 'program' => 'barista', 'status' => 'Training Started', 'referred' => '2026-10-05', 'start' => '2026-10-19', 'pattern' => 'good'],
+         ['osy' => 15, 'program' => 'electrical', 'status' => 'Training Started', 'referred' => '2026-10-05', 'start' => '2026-10-19', 'pattern' => 'good'],
 
          // completed
-         ['osy' => 20, 'program' => 'smaw', 'status' => 'Completed', 'referred' => '2026-06-22', 'start' => '2026-07-06', 'end' => '2026-09-28', 'pattern' => 'good'],
-         ['osy' => 26, 'program' => 'carpentry', 'status' => 'Completed', 'referred' => '2026-06-22', 'start' => '2026-07-06', 'end' => '2026-09-28', 'pattern' => 'good'],
+         ['osy' => 20, 'program' => 'plumbing', 'status' => 'Completed', 'referred' => '2026-06-22', 'start' => '2026-07-06', 'end' => '2026-09-28', 'pattern' => 'good'],
+         ['osy' => 26, 'program' => 'tile', 'status' => 'Completed', 'referred' => '2026-06-22', 'start' => '2026-07-06', 'end' => '2026-09-28', 'pattern' => 'good'],
          ['osy' => 27, 'program' => 'bread', 'status' => 'Completed', 'referred' => '2026-06-22', 'start' => '2026-07-06', 'end' => '2026-09-28', 'pattern' => 'mid'],
+         ['osy' => 25, 'program' => 'barista', 'status' => 'Completed', 'referred' => '2026-06-22', 'start' => '2026-07-06', 'end' => '2026-09-28', 'pattern' => 'good'],
 
          // rejected
-         ['osy' => 17, 'program' => 'caregiving', 'status' => 'Rejected', 'referred' => '2026-11-05', 'remarks' => 'Incomplete requirements.'],
+         ['osy' => 17, 'program' => 'hilot', 'status' => 'Rejected', 'referred' => '2026-11-05', 'remarks' => 'Incomplete requirements.'],
          ['osy' => 16, 'program' => 'housekeep', 'status' => 'Rejected', 'referred' => '2026-11-05', 'remarks' => 'No available slots for this batch.'],
+         ['osy' => 29, 'program' => 'css', 'status' => 'Rejected', 'referred' => '2026-11-05', 'remarks' => 'Incomplete requirements.'],
 
          // dropped
-         ['osy' => 30, 'program' => 'smaw', 'status' => 'Dropped', 'referred' => '2026-09-21', 'start' => '2026-10-05', 'end' => '2026-10-23', 'pattern' => 'low'],
+         ['osy' => 30, 'program' => 'plumbing', 'status' => 'Dropped', 'referred' => '2026-09-21', 'start' => '2026-10-05', 'end' => '2026-10-23', 'pattern' => 'low'],
          ['osy' => 22, 'program' => 'hair', 'status' => 'Dropped', 'referred' => '2026-09-21', 'start' => '2026-10-05', 'end' => '2026-10-23', 'pattern' => 'low'],
       ];
    }

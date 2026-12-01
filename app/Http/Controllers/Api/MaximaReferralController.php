@@ -141,6 +141,11 @@ class MaximaReferralController extends Controller
             if ($data['status'] === 'Accepted by Maxima') {
                 $program = TrainingProgram::whereKey($current->training_program_id)->lockForUpdate()->first();
 
+                
+                if ($program && $program->validity_status === 'expired') {
+                    abort(422, "The TESDA registration of {$program->name} has expired. Update its dates in Program Management once it is renewed.");
+                }
+
                 if ($program && $program->enrolled_count >= $program->slots) {
                     abort(422, "No slots left in {$program->name}.");
                 }
@@ -188,17 +193,20 @@ class MaximaReferralController extends Controller
 
         $statusFilter = $request->input('status');
 
+        // Withdrawn OSY only show when that filter is picked, so they stay out of "All"
+        $listStatuses = $statusFilter === 'Withdrawn' ? ['Withdrawn'] : Referral::APPROVED_STATUSES;
+
         $referrals = $this->referralQuery($request)
-            ->whereIn('status', Referral::APPROVED_STATUSES)
+            ->whereIn('status', $listStatuses)
             ->when(
-                in_array($statusFilter, Referral::APPROVED_STATUSES, true),
+                in_array($statusFilter, $listStatuses, true),
                 fn ($q) => $q->where('status', $statusFilter)
             )
             ->latest()
             ->latest('id')
             ->get();
 
-        ReferralDocument::ensureFor($referrals);
+        ReferralDocument::ensureFor($referrals->where('status', '!=', 'Withdrawn'));
 
         $ids = $referrals->pluck('id');
 
@@ -220,7 +228,16 @@ class MaximaReferralController extends Controller
         // Names on the Default requirements list. Any other document is a custom one.
         $defaultNames = DefaultRequirement::pluck('name')->all();
 
-        $referrals->each(function ($referral) use ($logsByReferral, $userNames, $docsBy, $defaultNames) {
+        // Program-specific extras, worked out once per program
+        $extrasByProgram = $referrals->pluck('trainingProgram')
+            ->filter()
+            ->unique('id')
+            ->mapWithKeys(fn ($program) => [
+                $program->id => array_map('mb_strtolower', $program->extraRequirementNames()),
+            ])
+            ->all();
+
+        $referrals->each(function ($referral) use ($logsByReferral, $userNames, $docsBy, $defaultNames, $extrasByProgram) {
             $history = ($logsByReferral[$referral->id] ?? collect())->map(fn ($log) => [
                 'status'     => $log->status,
                 'remarks'    => $log->remarks,
@@ -233,8 +250,13 @@ class MaximaReferralController extends Controller
             $docs       = $docsBy->get($referral->id, collect());
             $applicable = $docs->where('status', '!=', 'not_applicable');
 
-            // The page uses this to show a Remove button on custom requirements only
-            $docs->each(fn ($d) => $d->setAttribute('is_default', in_array($d->name, $defaultNames, true)));
+            $programExtras = $extrasByProgram[$referral->training_program_id] ?? [];
+
+            // Tags used by the page: default, program or custom
+            $docs->each(function ($d) use ($defaultNames, $programExtras) {
+                $d->setAttribute('is_default', in_array($d->name, $defaultNames, true));
+                $d->setAttribute('is_program_requirement', in_array(mb_strtolower($d->name), $programExtras, true));
+            });
 
             $referral->history       = $history;
             $referral->accepted_at   = $accepted['created_at'] ?? $referral->updated_at;
@@ -252,6 +274,7 @@ class MaximaReferralController extends Controller
                 'accepted'  => (int) ($counts['Accepted by Maxima'] ?? 0),
                 'ongoing'   => (int) ($counts['Training Started'] ?? 0),
                 'completed' => (int) ($counts['Completed'] ?? 0),
+                'withdrawn' => (int) ($counts['Withdrawn'] ?? 0),
             ],
             'enrollees' => $referrals->values(),
         ]);

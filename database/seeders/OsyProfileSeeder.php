@@ -11,9 +11,14 @@ class OsyProfileSeeder extends Seeder
 {
       public function run(): void
       {
-            $skId = User::where('role', 'sk_officials')->value('id');
+            $skIds = User::where('role', 'sk_officials')->orderBy('id')->pluck('id');
 
-            DB::transaction(function () use ($skId) {
+            if ($skIds->isEmpty()) {
+                  $this->command->error('No SK user found. Run UserSeeder first.');
+                  return;
+            }
+
+            DB::transaction(function () use ($skIds) {
                   foreach ($this->dummy() as $i => $d) {
                         $email = sprintf('osy%d@backtotrack.test', $i + 1);
 
@@ -30,7 +35,7 @@ class OsyProfileSeeder extends Seeder
                         OsyProfile::updateOrCreate(
                               ['user_id' => $user->id],
                               [
-                                    'registered_by' => $skId,
+                                    'registered_by' => $skIds[$i % $skIds->count()],
                                     'first_name' => $d[0],
                                     'middle_name' => null,
                                     'last_name' => $d[1],

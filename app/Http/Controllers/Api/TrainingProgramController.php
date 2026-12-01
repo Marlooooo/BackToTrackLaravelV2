@@ -21,12 +21,25 @@ class TrainingProgramController extends Controller
     // Fields written to the history
     private const TRACKED = [
         'name',
+        'sector',
         'description',
         'requirements',
-        'schedule',
+        'schedule_days',
+        'schedule_start',
+        'schedule_end',
+        'break_start',
+        'break_end',
+        'duration_days',
+        'duration_hours',
+        'ctpr_number',
+        'date_issued',
+        'valid_until',
         'slots',
-        'tesda_accredited',
         'status',
+    ];
+    private const DAY_ORDER = [
+        'mon' => 'Mon', 'tue' => 'Tue', 'wed' => 'Wed', 'thu' => 'Thu',
+        'fri' => 'Fri', 'sat' => 'Sat', 'sun' => 'Sun',
     ];
 
     public function index(Request $request)
@@ -37,16 +50,10 @@ class TrainingProgramController extends Controller
 
     public function store(Request $request)
     {
-        $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'description' => ['nullable', 'string'],
-            'requirements' => ['nullable', 'string'],
-            'schedule' => ['nullable', 'string', 'max:255'],
-            'slots' => ['required', 'integer', 'min:0'],
-            'tesda_accredited' => ['boolean'],
-            'status' => ['required', Rule::in(['active', 'inactive'])],
-            'image' => ['nullable', 'image', 'max:2048'],
-        ]);
+        $validated = $request->validate($this->rules($request));
+
+        $validated = $this->withSchedule($validated, $request);
+        $validated['tesda_accredited'] = true;
 
         if ($request->hasFile('image')) {
             $validated['image_path'] = $request->file('image')->store('training_programs', 'public');
@@ -77,16 +84,10 @@ class TrainingProgramController extends Controller
 
     public function update(Request $request, TrainingProgram $trainingProgram)
     {
-        $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'description' => ['nullable', 'string'],
-            'requirements' => ['nullable', 'string'],
-            'schedule' => ['nullable', 'string', 'max:255'],
-            'slots' => ['required', 'integer', 'min:0'],
-            'tesda_accredited' => ['boolean'],
-            'status' => ['required', Rule::in(['active', 'inactive'])],
-            'image' => ['nullable', 'image', 'max:2048'],
-        ]);
+        $validated = $request->validate($this->rules($request));
+
+        $validated = $this->withSchedule($validated, $request, $trainingProgram);
+        $validated['tesda_accredited'] = true;
 
         // Values before the edit, for the history
         $before   = $this->snapshot($trainingProgram);
@@ -161,6 +162,81 @@ class TrainingProgramController extends Controller
             ->latest('id')
             ->limit(500)
             ->get();
+    }
+
+        private function withSchedule(array $validated, Request $request, ?TrainingProgram $existing = null): array
+    {
+        $picked = (array) $request->input('schedule_days', []);
+        $days   = array_values(array_filter(array_keys(self::DAY_ORDER), fn ($key) => in_array($key, $picked, true)));
+        $text = $this->buildSchedule($days, $validated['schedule_start'] ?? null, $validated['schedule_end'] ?? null);
+
+        $validated['schedule_days'] = $days;
+
+        // Old programs only have a typed schedule; keep it until days or times are picked
+        $legacy = $existing && $existing->schedule && empty($existing->schedule_days);
+
+        if ($text !== null || !$legacy) {
+            $validated['schedule'] = $text;
+        }
+
+        return $validated;
+    }
+
+    private function buildSchedule(array $days, ?string $start, ?string $end): ?string
+    {
+        $keys   = array_keys(self::DAY_ORDER);
+        $picked = array_values(array_filter($keys, fn ($key) => in_array($key, $days, true)));
+        $parts  = [];
+        $i      = 0;
+
+        while ($i < count($picked)) {
+            $j = $i;
+            while ($j + 1 < count($picked) && array_search($picked[$j + 1], $keys) === array_search($picked[$j], $keys) + 1) {
+                $j++;
+            }
+
+            $labels  = array_map(fn ($key) => self::DAY_ORDER[$key], array_slice($picked, $i, $j - $i + 1));
+            $parts[] = count($labels) >= 3 ? $labels[0] . '–' . end($labels) : implode(', ', $labels);
+            $i       = $j + 1;
+        }
+
+        $dayText  = implode(', ', $parts);
+        $timeText = ($start && $end)
+            ? date('g:i A', strtotime($start)) . '–' . date('g:i A', strtotime($end))
+            : null;
+
+        $text = implode(', ', array_filter([$dayText ?: null, $timeText]));
+
+        return $text !== '' ? $text : null;
+    }
+
+    // Shared validation for store and update
+    private function rules(Request $request): array
+    {
+        return [
+            'name' => ['required', 'string', 'max:255'],
+            'sector' => ['nullable', Rule::in(TrainingProgram::SECTORS)],
+            'description' => ['nullable', 'string'],
+            'requirements' => ['nullable', 'string'],
+            'schedule_days' => ['nullable', 'array'],
+            'schedule_days.*' => ['string', Rule::in(array_keys(self::DAY_ORDER))],
+            'schedule_start' => ['nullable', 'date_format:H:i'],
+            'schedule_end' => ['nullable', 'date_format:H:i', 'after:schedule_start'],
+            'break_start' => ['nullable', 'date_format:H:i', 'required_with:break_end'],
+            'break_end' => ['nullable', 'date_format:H:i', 'required_with:break_start', 'after:break_start'],
+            'duration_days' => ['nullable', 'integer', 'min:1', 'max:999'],
+            'duration_hours' => ['nullable', 'integer', 'min:1', 'max:9999'],
+            'ctpr_number' => ['nullable', 'string', 'max:50'],
+            'date_issued' => ['nullable', 'date'],
+            'valid_until' => [
+                'nullable',
+                'date',
+                Rule::when($request->filled('date_issued'), ['after_or_equal:date_issued']),
+            ],
+            'slots' => ['required', 'integer', 'min:0'],
+            'status' => ['required', Rule::in(['active', 'inactive'])],
+            'image' => ['nullable', 'image', 'max:2048'],
+        ];
     }
 
     /**
@@ -241,6 +317,20 @@ class TrainingProgramController extends Controller
     // Trim text, treat empty as null, and unify line breaks before comparing
     private function normalize(mixed $value): mixed
     {
+                // No days picked is the same as no days at all
+        if (is_array($value)) {
+            return $value === [] ? null : array_values($value);
+        }
+
+        // Times from the database come as 08:00:00, from the form as 08:00
+        if (is_string($value) && preg_match('/^\d{2}:\d{2}:\d{2}$/', $value)) {
+            return substr($value, 0, 5);
+        }
+        // Dates compare as Y-m-d text
+        if ($value instanceof \DateTimeInterface) {
+            return $value->format('Y-m-d');
+        }
+
         if (is_string($value)) {
             $value = trim(str_replace("\r\n", "\n", $value));
 

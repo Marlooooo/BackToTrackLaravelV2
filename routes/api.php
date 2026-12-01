@@ -103,6 +103,7 @@ Route::middleware('auth:sanctum')->group(function () {
          Route::post('/{referral}/start', 'start');
          Route::post('/{referral}/complete', 'complete');
          Route::post('/{referral}/drop', 'drop');
+         Route::post('/{referral}/withdraw', 'withdraw');
          Route::put('/{referral}/outcome', 'updateOutcome');
 
          // Attendance

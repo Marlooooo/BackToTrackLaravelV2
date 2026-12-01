@@ -47,6 +47,13 @@ class MaximaProgressController extends Controller
 
     private const CONDUCT_RATINGS = ['excellent', 'good', 'fair', 'needs_improvement'];
 
+    private const WITHDRAW_REASONS = [
+        'requirements'  => 'Could not complete the requirements',
+        'changed_mind'  => 'Changed their mind',
+        'unavailable'   => 'No longer available',
+        'other'         => 'Other',
+    ];
+
     // Monitoring thresholds
     private const MIN_ATTENDANCE   = 75; // % (after at least 3 counted days)
     private const MAX_ABSENCES     = 3;
@@ -90,6 +97,101 @@ class MaximaProgressController extends Controller
         return (int) round(($to->timestamp - $from->timestamp) / 86400);
     }
 
+
+        /** The date that is the Nth class day, counting the start date as day 1 when it is a class day. */
+    private function addClassDays(Carbon $start, int $count, array $days): Carbon
+    {
+        $date    = $start->copy();
+        $counted = 0;
+
+        for ($i = 0; $i < 3650; $i++) {
+            if (in_array(strtolower($date->format('D')), $days, true)) {
+                $counted++;
+            }
+
+            if ($counted >= $count) {
+                break;
+            }
+
+            $date->addDay();
+        }
+
+        return $date;
+    }
+    
+        /** The program as it was when this OSY started training (the live program if no copy was taken). */
+    private function programFor(Referral $referral): ?\App\Models\TrainingProgram
+    {
+        $referral->loadMissing('trainingProgram');
+        $program = $referral->trainingProgram;
+
+        if (!$program || $referral->snapshot_schedule_days === null) {
+            return $program;
+        }
+
+        $copy = clone $program;
+        $copy->setAttribute('duration_days', $referral->snapshot_duration_days);
+        $copy->setAttribute('duration_hours', $referral->snapshot_duration_hours);
+        $copy->setAttribute('schedule', $referral->snapshot_schedule);
+        $copy->setAttribute('schedule_days', $referral->snapshot_schedule_days);
+
+        return $copy;
+    }
+
+    /** An end date cannot be earlier than the last attendance record. */
+    private function assertEndAfterAttendance(Referral $referral, ?string $end): void
+    {
+        if (!$end) {
+            return;
+        }
+
+        $last = AttendanceRecord::where('referral_id', $referral->id)->max('attendance_date');
+
+        if ($last && Carbon::parse($end)->toDateString() < Carbon::parse($last)->toDateString()) {
+            abort(422, 'The end date cannot be before the last recorded attendance (' . Carbon::parse($last)->format('M j, Y') . ').');
+        }
+    }
+
+    /** The program's class days, or Mon to Fri when none are set. */
+    private function classDays(?\App\Models\TrainingProgram $program): array
+    {
+        $days = $program?->schedule_days;
+
+        return empty($days) ? ['mon', 'tue', 'wed', 'thu', 'fri'] : $days;
+    }
+
+    /** Class days from $from to $to, inclusive. */
+    private function countClassDays(Carbon $from, Carbon $to, array $days): int
+    {
+        $count = 0;
+
+        for ($date = $from->copy(); $date->lte($to); $date->addDay()) {
+            if (in_array(strtolower($date->format('D')), $days, true)) {
+                $count++;
+            }
+        }
+
+        return $count;
+    }
+
+    /** Class days from $from to $to that have no attendance record. */
+    private function countUnrecorded(Carbon $from, Carbon $to, array $days, Collection $attendance): int
+    {
+        $recorded = $attendance
+            ->map(fn ($record) => Carbon::parse($record->attendance_date)->toDateString())
+            ->all();
+        $count = 0;
+
+        for ($date = $from->copy(); $date->lte($to); $date->addDay()) {
+            if (in_array(strtolower($date->format('D')), $days, true)
+                && !in_array($date->toDateString(), $recorded, true)) {
+                $count++;
+            }
+        }
+
+        return $count;
+    }
+
     /** Every write endpoint returns the refreshed workspace for the OSY. */
     private function respond(Referral $referral): JsonResponse
     {
@@ -117,6 +219,8 @@ class MaximaProgressController extends Controller
     {
         $data['training_end_date'] = $data['training_end_date'] ?? now()->toDateString();
         $this->assertDateOrder($referral->training_start_date, $data['training_end_date']);
+
+        $this->assertEndAfterAttendance($referral, $data['training_end_date']);
 
         return $data;
     }
@@ -179,14 +283,34 @@ class MaximaProgressController extends Controller
         $start       = $startedOn ? Carbon::parse($startedOn)->startOfDay() : null;
         $expectedEnd = $referral->expected_end_date ? Carbon::parse($referral->expected_end_date)->startOfDay() : null;
 
+        $program = $this->programFor($referral);
+        $referral->setRelation('trainingProgram', $program);
+
+        $classDays      = $this->classDays($program);
         $trainingDay    = null;
-        $trainingLength = null;
+        $trainingLength = $program?->duration_days;
+
+        if (!$trainingLength && $start && $expectedEnd) {
+            $trainingLength = max(1, $this->countClassDays($start, $expectedEnd, $classDays));
+        }
 
         if ($start && $referral->status === 'Training Started') {
-            $trainingDay = max(1, $this->daysBetween($start, $today) + 1);
+            $trainingDay = max(1, $this->countClassDays($start, $today, $classDays));
+
+            if ($trainingLength) {
+                $trainingDay = min($trainingDay, $trainingLength);
+            }
         }
-        if ($start && $expectedEnd) {
-            $trainingLength = max(1, $this->daysBetween($start, $expectedEnd) + 1);
+
+        // Class days that already passed with nothing recorded (today is not counted yet)
+        $unrecorded = 0;
+
+        if ($start && in_array($referral->status, self::ATTENDANCE_STATUSES, true)) {
+            $last = $referral->status !== 'Training Started' && $referral->training_end_date
+                ? Carbon::parse($referral->training_end_date)->startOfDay()
+                : $today->copy()->subDay();
+
+            $unrecorded = $this->countUnrecorded($start, $last, $classDays, $attendance);
         }
 
         // Last time anything was recorded for this OSY
@@ -202,6 +326,9 @@ class MaximaProgressController extends Controller
             }
             if ($absent >= self::MAX_ABSENCES) {
                 $alerts[] = "{$absent} absences recorded";
+            }
+            if ($unrecorded >= 2) {
+                $alerts[] = "{$unrecorded} class days not recorded";
             }
             if ($expectedEnd && $today->gt($expectedEnd)) {
                 $days     = $this->daysBetween($expectedEnd, $today);
@@ -244,6 +371,8 @@ class MaximaProgressController extends Controller
             'conduct_rating'     => $latestConduct?->rating,
             'training_day'       => $trainingDay,
             'training_length'    => $trainingLength,
+            'unrecorded_days'    => $unrecorded,
+            'class_days'         => $classDays,
             'last_activity'      => $lastActivity,
             'alerts'             => $alerts,
             'needs_attention'    => count($alerts) > 0,
@@ -263,9 +392,15 @@ class MaximaProgressController extends Controller
             ->orderByDesc('attendance_date')
             ->get();
 
-        $documents    = ReferralDocument::where('referral_id', $referral->id)->orderBy('id')->get();
-        $defaultNames = DefaultRequirement::pluck('name')->all();
-        $documents->each(fn ($d) => $d->setAttribute('is_default', in_array($d->name, $defaultNames, true)));
+        $documents     = ReferralDocument::where('referral_id', $referral->id)->orderBy('id')->get();
+        $defaultNames  = DefaultRequirement::pluck('name')->all();
+        $programExtras = array_map('mb_strtolower', $referral->trainingProgram?->extraRequirementNames() ?? []);
+
+        // Tags used by the page: default, program or custom
+        $documents->each(function ($d) use ($defaultNames, $programExtras) {
+            $d->setAttribute('is_default', in_array($d->name, $defaultNames, true));
+            $d->setAttribute('is_program_requirement', in_array(mb_strtolower($d->name), $programExtras, true));
+        });
 
         $assessments = TrainingAssessment::where('referral_id', $referral->id)
             ->orderByDesc('assessed_on')->orderByDesc('id')->get();
@@ -517,7 +652,7 @@ class MaximaProgressController extends Controller
     private function outcomeRules(): array
     {
         return [
-            'training_end_date'     => 'nullable|date',
+            'training_end_date'     => 'nullable|date|before_or_equal:today',
             'after_training_status' => 'nullable|in:employed,self_employed,further_training,looking_for_work,other',
             'after_training_note'   => 'nullable|string|max:255',
             'outcome_remarks'       => 'nullable|string|max:1000',
@@ -528,7 +663,7 @@ class MaximaProgressController extends Controller
     private function dropRules(): array
     {
         return [
-            'training_end_date' => 'nullable|date',
+            'training_end_date' => 'nullable|date|before_or_equal:today',
             'drop_reason'       => 'required|in:' . implode(',', array_keys(self::DROP_REASONS)),
             'outcome_remarks'   => 'nullable|string|max:1000',
         ];
@@ -576,6 +711,15 @@ class MaximaProgressController extends Controller
 
         $data = $request->validate($this->detailRules());
 
+        if (
+            !empty($data['training_start_date'])
+            && $referral->training_start_date
+            && Carbon::parse($data['training_start_date'])->toDateString() !== Carbon::parse($referral->training_start_date)->toDateString()
+            && AttendanceRecord::where('referral_id', $referral->id)->exists()
+        ) {
+            abort(422, 'The start date cannot be changed once attendance has been recorded.');
+        }
+
         $start = array_key_exists('training_start_date', $data) ? $data['training_start_date'] : $referral->training_start_date;
         $end   = array_key_exists('expected_end_date', $data) ? $data['expected_end_date'] : $referral->expected_end_date;
         $this->assertDateOrder($start, $end);
@@ -594,7 +738,28 @@ class MaximaProgressController extends Controller
 
         $data = $request->validate($this->detailRules());
         $data['training_start_date'] = $data['training_start_date'] ?? now()->toDateString();
+
+        if (empty($data['expected_end_date'])) {
+            $referral->loadMissing('trainingProgram');
+            $length = $referral->trainingProgram?->duration_days;
+
+            if ($length) {
+                $data['expected_end_date'] = $this->addClassDays(
+                    Carbon::parse($data['training_start_date']),
+                    (int) $length,
+                    $this->classDays($referral->trainingProgram)
+                )->toDateString();
+            }
+        }
+
         $this->assertDateOrder($data['training_start_date'], $data['expected_end_date'] ?? null);
+        
+        // Copy the program's length and schedule onto this OSY, so later program edits do not change their totals
+        $referral->loadMissing('trainingProgram');
+        $data['snapshot_duration_days']  = $referral->trainingProgram?->duration_days;
+        $data['snapshot_duration_hours'] = $referral->trainingProgram?->duration_hours;
+        $data['snapshot_schedule']       = $referral->trainingProgram?->schedule;
+        $data['snapshot_schedule_days']  = $referral->trainingProgram?->schedule_days ?? [];
 
         DB::transaction(function () use ($request, $referral, $data) {
             // Lock the row and re-check, so a double click or a second user
@@ -602,6 +767,13 @@ class MaximaProgressController extends Controller
             $current = Referral::whereKey($referral->id)->lockForUpdate()->firstOrFail();
 
             abort_unless($current->status === 'Accepted by Maxima', 422, 'Only accepted referrals can be started.');
+
+            
+            $program = $current->trainingProgram;
+
+            if ($program && $program->validity_status === 'expired') {
+                abort(422, "The TESDA registration of {$program->name} has expired. Update its dates in Program Management once it is renewed.");
+            }
 
             $this->ensureDocuments(collect([$current]));
 
@@ -667,6 +839,35 @@ class MaximaProgressController extends Controller
     }
 
     /**
+     * POST /api/maxima/progress/{referral}/withdraw  (an Accepted OSY who will not enroll)
+     */
+    public function withdraw(Request $request, Referral $referral)
+    {
+        $this->authorizeMaxima($request);
+        abort_unless($referral->status === 'Accepted by Maxima', 422, 'Only accepted OSY can be withdrawn.');
+
+        $data = $request->validate([
+            'withdraw_reason' => 'required|in:' . implode(',', array_keys(self::WITHDRAW_REASONS)),
+            'outcome_remarks' => 'nullable|string|max:1000',
+        ]);
+
+        $reasonLabel = self::WITHDRAW_REASONS[$data['withdraw_reason']];
+        $logRemarks  = $reasonLabel . (!empty($data['outcome_remarks']) ? ': ' . $data['outcome_remarks'] : '');
+
+        $this->changeStatus(
+            $request,
+            $referral,
+            'Withdrawn',
+            ['outcome_remarks' => $data['outcome_remarks'] ?? null],
+            $logRemarks
+        );
+        $this->notifyReferrer($referral, 'Withdrawn', $reasonLabel);
+        ReferralUpdateForOsy::send($referral, 'Enrollment withdrawn', $reasonLabel);
+
+        return response()->json(['message' => 'The OSY was withdrawn.']);
+    }
+
+    /**
      * PUT /api/maxima/progress/{referral}/outcome  (edit the outcome of a completed or dropped training)
      */
     public function updateOutcome(Request $request, Referral $referral)
@@ -678,6 +879,7 @@ class MaximaProgressController extends Controller
             $referral->status === 'Completed' ? $this->outcomeRules() : $this->dropRules()
         );
         $this->assertDateOrder($referral->training_start_date, $data['training_end_date'] ?? null);
+        $this->assertEndAfterAttendance($referral, $data['training_end_date'] ?? null);
 
         $referral->forceFill($data)->save();
 
@@ -717,6 +919,14 @@ class MaximaProgressController extends Controller
             $start && $date < $start,
             422,
             'Attendance cannot be recorded before the training start date (' . Carbon::parse($start)->format('M j, Y') . ').'
+        );
+
+        $referral->loadMissing('trainingProgram');
+
+        abort_unless(
+            in_array(strtolower(Carbon::parse($date)->format('D')), $this->classDays($this->programFor($referral)), true),
+            422,
+            'That date is not a class day for this program.'
         );
 
         if (in_array($referral->status, ['Completed', 'Dropped'], true) && $referral->training_end_date) {
